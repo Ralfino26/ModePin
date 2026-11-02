@@ -12,7 +12,8 @@ A display tells the Mac what it supports through its **EDID**. Through some dock
 2. Appends a DisplayID block with the modes you add, using standard VESA CVT reduced-blanking timings. A DisplayID block is needed because classic EDID timings stop at 4095 pixels wide.
 3. Hands the result to macOS with the private `IOAVServiceSetVirtualEDIDMode` call. This is the only EDID override that works on Apple Silicon; override plists in `/Library/Displays` are ignored.
 
-The override lasts until the display disconnects, so ModePin re-applies it whenever needed:
+The override lasts until the display disconnects, so ModePin re-applies it whenever needed. It only does so once macOS has finished setting the display up: online, awake, not mirrored (which is how macOS keeps a new display while it asks whether to mirror or extend), and steady for 2 seconds. Applying earlier makes macOS start over and drop your answer. Nothing is touched while the screens are asleep or the Mac is in dark wake.
+
 
 - **Display connected or reconnected** (IOKit notification, plus macOS screen changes)
 - **Wake from sleep**, screen wake and fast user switching

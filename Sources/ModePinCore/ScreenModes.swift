@@ -13,7 +13,7 @@ public enum ScreenModes {
     }
 
     public static func select(_ mode: DisplayMode, on edid: EDID) -> Result {
-        guard let display = onlineDisplay(for: edid) else { return .notReady }
+        guard let display = onlineDisplay(for: edid), isSettled(display) else { return .notReady }
 
         let options = [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary
         let all = CGDisplayCopyAllDisplayModes(display, options) as? [CGDisplayMode] ?? []
@@ -37,6 +37,18 @@ public enum ScreenModes {
         }
         let completed = CGCompleteDisplayConfiguration(config, .permanently)
         return completed == .success ? .switched : .failed(completed.rawValue)
+    }
+
+    /// Whether macOS has finished setting up the display that `edid` belongs
+    /// to: online, active, awake and not mirrored. While macOS asks whether to
+    /// mirror or extend a newly connected display, it mirrors it, and an
+    /// override applied then makes macOS ask again and forget the answer.
+    public static func isSettled(_ edid: EDID) -> Bool {
+        onlineDisplay(for: edid).map(isSettled) ?? false
+    }
+
+    private static func isSettled(_ display: CGDirectDisplayID) -> Bool {
+        CGDisplayIsActive(display) != 0 && CGDisplayIsAsleep(display) == 0 && CGDisplayIsInMirrorSet(display) == 0
     }
 
     /// Matches on vendor, model and serial, which macOS takes from the EDID.

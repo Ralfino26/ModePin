@@ -19,7 +19,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Profiles whose preferred mode should be selected once the override is
     /// live, with the number of checks spent waiting for the mode to appear.
     private var pendingModeSwitch: [UUID: Int] = [:]
-    private static let maxModeSwitchChecks = 10
+    private static let maxModeSwitchChecks = 20
+    /// When each display was first seen settled (see ScreenModes.isSettled).
+    /// The override is only applied once it has stayed settled this long, so
+    /// it never interrupts macOS while it's still setting the display up.
+    private var settledSince: [UUID: Date] = [:]
+    private static let settleTime: TimeInterval = 2
+    /// Set between the screens going to sleep and waking. ModePin never
+    /// touches a display then, including during dark wake.
+    private var screensAsleep = false
 
     // MARK: Lifecycle
 
@@ -52,13 +60,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func observeDisplayChanges() {
         let center = NotificationCenter.default
         center.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.check(after: 1.5)
+            self?.check(after: 0.5)
         }
 
         let workspace = NSWorkspace.shared.notificationCenter
-        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
+        for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.willSleepNotification] {
             workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                self?.check(after: 2)
+                guard let self else { return }
+                self.screensAsleep = true
+                self.settledSince.removeAll()
+                self.pendingCheck?.cancel()
+            }
+        }
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
+            workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
+                guard let self else { return }
+                if notification.name != NSWorkspace.sessionDidBecomeActiveNotification {
+                    self.screensAsleep = false
+                }
+                self.check(after: 1)
             }
         }
 
@@ -99,7 +119,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func displayServicesChanged() {
         attempts.removeAll()
-        check(after: 1.5)
+        settledSince.removeAll()
+        check(after: 0.3)
+    }
+
+    /// The screens are on and the Mac is fully awake (not in dark wake).
+    private var displaysAwake: Bool {
+        !screensAsleep && CGDisplayIsAsleep(CGMainDisplayID()) == 0
+    }
+
+    /// Displays that need the override but aren't settled long enough yet.
+    private func displaysStillSettling() -> Set<UUID> {
+        var settling = Set<UUID>()
+        for report in engine.status() where report.state == .pending {
+            guard let id = report.profile?.id, let edid = report.edid else { continue }
+            guard ScreenModes.isSettled(edid) else {
+                settledSince[id] = nil
+                settling.insert(id)
+                continue
+            }
+            let since = settledSince[id] ?? Date()
+            settledSince[id] = since
+            if Date().timeIntervalSince(since) < Self.settleTime { settling.insert(id) }
+        }
+        return settling
     }
 
     /// Coalesces bursts of events (a replug fires several) into one check.
@@ -111,22 +154,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func enforce() {
-        let exhausted = Set(attempts.filter { $0.value >= Self.maxAttempts }.keys)
+        // Waking up comes back here through screensDidWake.
+        guard displaysAwake else { return }
 
-        let reports = engine.enforce(skipping: exhausted)
-        var followUp: TimeInterval?
+        let exhausted = Set(attempts.filter { $0.value >= Self.maxAttempts }.keys)
+        let settling = displaysStillSettling().subtracting(exhausted)
+
+        let reports = engine.enforce(skipping: exhausted.union(settling))
+        // Reading the display state doesn't touch it, so waiting is cheap.
+        var followUp: TimeInterval? = settling.isEmpty ? nil : 0.5
         for report in reports {
             guard let id = report.profile?.id else { continue }
             switch (report.state, report.action) {
             case (_, .applied):
                 attempts[id, default: 0] += 1
+                settledSince[id] = nil
                 pendingModeSwitch[id] = 0
                 // Confirm the display came back with the new EDID; retry if it didn't.
-                followUp = 6
+                followUp = 2
             case (.active, _):
                 attempts[id] = nil
                 if pendingModeSwitch[id] != nil, !selectPreferredMode(report) {
-                    followUp = min(followUp ?? 2, 2)
+                    followUp = min(followUp ?? 1, 1)
                 }
             case (.off, _):
                 attempts[id] = nil
