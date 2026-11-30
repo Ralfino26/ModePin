@@ -6,11 +6,9 @@ import IOKit
 public final class AVDisplay {
     public static let serviceClass = "DCPAVServiceProxy"
 
-    public let registryID: UInt64
     private let service: IOAVService
 
-    private init(registryID: UInt64, service: IOAVService) {
-        self.registryID = registryID
+    private init(service: IOAVService) {
         self.service = service
     }
 
@@ -37,9 +35,7 @@ public final class AVDisplay {
                                                        kCFAllocatorDefault, IOOptionBits(kIORegistryIterateRecursively))
         guard location as? String != "Embedded",
               let service = IOAVServiceCreateWithService(kCFAllocatorDefault, entry) else { return nil }
-        var id: UInt64 = 0
-        IORegistryEntryGetRegistryEntryID(entry, &id)
-        self.init(registryID: id, service: service)
+        self.init(service: service)
     }
 
     /// The EDID the display is using right now, virtual or not.
@@ -54,12 +50,12 @@ public final class AVDisplay {
     /// renegotiates the link, so the screen blanks for a second or two.
     public func setVirtualEDID(_ edid: EDID) throws {
         let result = IOAVServiceSetVirtualEDIDMode(service, 1, edid.data as CFData)
-        guard result == kIOReturnSuccess else { throw ModePinError.ioKit("Applying the EDID", result) }
+        guard result == kIOReturnSuccess else { throw ModePinError("Applying the EDID failed (IOReturn \(result)).") }
     }
 
     /// Goes back to the display's own EDID.
     public func clearVirtualEDID() throws {
         let result = IOAVServiceSetVirtualEDIDMode(service, 0, nil)
-        guard result == kIOReturnSuccess else { throw ModePinError.ioKit("Restoring the EDID", result) }
+        guard result == kIOReturnSuccess else { throw ModePinError("Restoring the EDID failed (IOReturn \(result)).") }
     }
 }

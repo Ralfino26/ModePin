@@ -11,7 +11,7 @@ let package = Package(
         // Declarations for the private IOAVService functions in IOKit.
         .target(
             name: "CIOAVService",
-            linkerSettings: [.linkedFramework("IOKit"), .linkedFramework("CoreFoundation")]
+            linkerSettings: [.linkedFramework("IOKit")]
         ),
         .target(
             name: "ModePinCore",

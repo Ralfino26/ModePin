@@ -20,9 +20,9 @@ The override lasts until the display disconnects, so ModePin re-applies it whene
 - **Login**, through a LaunchAgent that also restarts ModePin if it crashes
 - **Every 60 seconds** as a safety net. This only reads the EDID, so a display that is already correct never flickers.
 
-After each apply it checks again after 6 seconds. A display that refuses the override three times is left alone, and the menu bar icon shows a warning, until you reconnect it, change its settings or choose **Re-apply Now**. A refusing display never flickers in a loop.
+A display that refuses the override three times is left alone until you reconnect it or choose **Re-apply Now**, so it never flickers in a loop.
 
-Adding a mode isn't always enough: after a reconnect, macOS often keeps the resolution it picked from the display's own EDID. So after applying the override, ModePin also **switches to the display's preferred mode**, which is the first mode you added unless you choose another one. It only does this right after applying. If you pick another resolution yourself, ModePin leaves it alone until the next reconnect.
+After an apply, macOS often keeps the resolution it picked from the display's own EDID, so ModePin then switches to the **first mode you added**. It only does this right after applying; if you pick another resolution yourself, it's left alone until the next reconnect.
 
 Settings are tied to the **exact EDID** of each connection, not only to the monitor model. When the same monitor is plugged straight into the Mac's HDMI 2.1 port, it reports a different EDID with its full 7680×2160, and ModePin leaves it alone.
 
@@ -34,55 +34,45 @@ Requires an Apple Silicon Mac with macOS 13 or later, and Xcode or the Command L
 scripts/install.sh
 ```
 
-This builds the app, copies it to `/Applications/ModePin.app`, links the `modepin` command into Homebrew's `bin`, and starts ModePin now and at every login.
+This builds the app, copies it to `/Applications/ModePin.app` and starts it now and at every login (a LaunchAgent that also restarts it if it crashes).
+
+To uninstall:
+
+```bash
+launchctl bootout gui/$(id -u)/com.ralfh.ModePin
+rm ~/Library/LaunchAgents/com.ralfh.ModePin.plist
+rm -rf /Applications/ModePin.app
+```
 
 ## Use
 
 Click the display icon in the menu bar. Each external display has a submenu where you can:
 
-- **Add Mode…**: enter e.g. `5120x1440@60`. ModePin warns you if the mode needs more bandwidth than the connection reports.
-- Pick the mode to switch to after connecting (**Switch to This After Connecting**, shown with a checkmark), or turn that off to keep macOS's choice.
-- Remove a mode, switch the display's modes off (**Enabled**), or **Forget This Display**, which restores its own EDID.
+- **Add Mode…**: enter e.g. `5120x1440@60`.
+- **Remove** a mode. Removing the last one forgets the display.
+- **Forget This Display**, which restores its own EDID.
 
-The same actions are available from the terminal:
-
-```console
-$ modepin status
-Odyssey G95NC
-  State: active
-  EDID:  SAM 73D0, 256 bytes, link limit 600 MHz
-  Added: 5120×1440 @ 60 Hz (selected after connecting)
-
-$ modepin add 5120x1440@60          # --display <name> when several are connected
-$ modepin remove 5120x1440@60
-$ modepin prefer 5120x1440@60       # or: modepin prefer none
-$ modepin disable | enable | forget
-$ modepin dump odyssey.bin          # save the current EDID
-$ modepin install-agent | uninstall-agent
-```
-
-Settings live in `~/Library/Application Support/ModePin/profiles.json`, and the log in `~/Library/Logs/ModePin.log` (also **Show Log** in the menu).
+Settings live in `~/Library/Application Support/ModePin/profiles.json`, and the log in `~/Library/Logs/ModePin.log`.
 
 ## Develop
 
 ```bash
 swift build
-swift test                   # EDID parsing, CVT timings checked against VESA DMT, DisplayID builder, profiles
-scripts/build.sh             # build/ModePin.app, ad-hoc signed
-swift scripts/make-icon.swift  # regenerate Resources/AppIcon.icns
+swift test         # EDID parsing, CVT timings checked against VESA DMT, DisplayID builder, profiles
+scripts/build.sh   # build/ModePin.app, ad-hoc signed
 ```
 
 | Path | What's in it |
 |---|---|
 | `Sources/CIOAVService` | Declarations for the private IOAVService functions |
-| `Sources/ModePinCore` | EDID parsing, CVT timings, DisplayID builder, profiles, apply engine, mode switching |
-| `Sources/ModePin` | Menu bar app, CLI, LaunchAgent handling |
+| `Sources/ModePinCore` | EDID parsing and DisplayID builder, CVT timings, profiles, mode switching |
+| `Sources/ModePin` | Menu bar app: watching displays and applying the override |
 
 ## Caveats
 
 - `IOAVServiceSetVirtualEDIDMode` is private API, so a macOS update can change or remove it.
 - Applying a mode makes the display renegotiate, so it goes blank for a second or two.
-- A mode the hardware can't actually carry gives a black screen. Unplugging the display undoes the override, and ModePin stops retrying after three failed attempts.
+- A mode the hardware can't actually carry gives a black screen. Unplugging the display undoes the override, and ModePin stops retrying after three failed attempts. There's no bandwidth check: stay within what the connection can carry.
 
 ## Credits
 

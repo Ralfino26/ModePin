@@ -1,7 +1,7 @@
 import Foundation
 
 /// A resolution and refresh rate, e.g. 5120×1440 @ 60 Hz.
-public struct DisplayMode: Codable, Hashable, Sendable, CustomStringConvertible {
+public struct DisplayMode: Codable, Hashable, CustomStringConvertible {
     public var width: Int
     public var height: Int
     public var refresh: Int
@@ -12,69 +12,60 @@ public struct DisplayMode: Codable, Hashable, Sendable, CustomStringConvertible 
         self.refresh = refresh
     }
 
-    /// Parses "5120x1440@60", "5120×1440 @ 60Hz" or "5120x1440" (60 Hz).
+    /// Parses "5120x1440@60" (or "5120 × 1440 @ 60Hz").
     public init?(parsing text: String) {
-        let cleaned = text.lowercased()
-            .replacingOccurrences(of: " ", with: "")
-            .replacingOccurrences(of: "×", with: "x")
-            .replacingOccurrences(of: "hz", with: "")
-        let parts = cleaned.split(separator: "@", omittingEmptySubsequences: false)
-        guard (1...2).contains(parts.count) else { return nil }
-        let size = parts[0].split(separator: "x", omittingEmptySubsequences: false)
-        guard size.count == 2, let w = Int(size[0]), let h = Int(size[1]) else { return nil }
-        let hz = parts.count == 2 ? Int(parts[1]) : 60
-        guard let hz, (320...16384).contains(w), (200...16384).contains(h), (24...500).contains(hz) else { return nil }
-        self.init(width: w, height: h, refresh: hz)
+        let n = text.split { !$0.isNumber }.compactMap { Int($0) }
+        guard n.count == 3, (320...16384).contains(n[0]), (200...16384).contains(n[1]), (24...500).contains(n[2]) else { return nil }
+        self.init(width: n[0], height: n[1], refresh: n[2])
     }
 
     public var description: String { "\(width)×\(height) @ \(refresh) Hz" }
-    public var argument: String { "\(width)x\(height)@\(refresh)" }
 }
 
 /// Detailed video timing, in pixels and lines.
-public struct Timing: Equatable, Sendable {
-    public var hActive, hBlank, hFrontPorch, hSync: Int
-    public var vActive, vBlank, vFrontPorch, vSync: Int
-    /// Pixel clock in units of 10 kHz, as stored in EDID / DisplayID.
-    public var pixelClock10kHz: Int
-    public var hSyncPositive: Bool
-    public var vSyncPositive: Bool
-
-    public var hTotal: Int { hActive + hBlank }
-    public var vTotal: Int { vActive + vBlank }
-    public var pixelClockMHz: Double { Double(pixelClock10kHz) / 100 }
-    public var refreshRate: Double { Double(pixelClock10kHz) * 10_000 / Double(hTotal * vTotal) }
+struct Timing {
+    var hActive, hBlank, hFrontPorch, hSync: Int
+    var vActive, vBlank, vFrontPorch, vSync: Int
+    /// In units of 10 kHz, as DisplayID stores it.
+    var pixelClock10kHz: Int
 }
 
 extension DisplayMode {
-    /// VESA CVT 1.2 reduced-blanking (v1) timing: the low-bandwidth timing
-    /// that monitors and macOS accept for modes without a predefined timing.
-    public var reducedBlankingTiming: Timing {
+    /// VESA CVT 1.2 reduced-blanking (v1) timing: what monitors and macOS
+    /// accept for modes without a predefined timing.
+    var timing: Timing {
         let minVBlankMicroseconds = 460.0
         let vFrontPorch = 3, minVBackPorch = 6
-        let hBlank = 160, hSync = 32, hFrontPorch = 48
-        let hActive = width - width % 8
+        let hActive = width - width % 8, hBlank = 160
+
+        // CVT encodes the aspect ratio in the vertical sync width.
+        func near(_ w: Int, _ h: Int) -> Bool { abs(width * h - height * w) * 100 < height * w }
+        let vSync = near(4, 3) ? 4 : near(16, 9) ? 5 : near(16, 10) ? 6 : near(5, 4) || near(15, 9) ? 7 : 10
 
         let hPeriodEstimate = (1_000_000 / Double(refresh) - minVBlankMicroseconds) / Double(height)
-        let vSync = Self.cvtVSync(width: width, height: height)
         let vBlank = max(Int(minVBlankMicroseconds / hPeriodEstimate) + 1, vFrontPorch + vSync + minVBackPorch)
-
         // The clock is rounded down to a 0.25 MHz step, as the standard does.
         let hz = Double(refresh) * Double((hActive + hBlank) * (height + vBlank))
-        let clock10kHz = Int(hz / 250_000) * 25
 
-        return Timing(hActive: hActive, hBlank: hBlank, hFrontPorch: hFrontPorch, hSync: hSync,
+        return Timing(hActive: hActive, hBlank: hBlank, hFrontPorch: 48, hSync: 32,
                       vActive: height, vBlank: vBlank, vFrontPorch: vFrontPorch, vSync: vSync,
-                      pixelClock10kHz: clock10kHz, hSyncPositive: true, vSyncPositive: false)
+                      pixelClock10kHz: Int(hz / 250_000) * 25)
     }
 
-    /// CVT encodes the aspect ratio in the vertical sync width.
-    static func cvtVSync(width: Int, height: Int) -> Int {
-        func near(_ w: Int, _ h: Int) -> Bool { abs(width * h - height * w) * 100 < height * w }
-        if near(4, 3) { return 4 }
-        if near(16, 9) { return 5 }
-        if near(16, 10) { return 6 }
-        if near(5, 4) || near(15, 9) { return 7 }
-        return 10
+    /// DisplayID 1.x Type I detailed timing: 20 bytes, every field stored minus
+    /// one, +hsync −vsync as CVT reduced blanking specifies.
+    var displayIDTiming: [UInt8] {
+        let t = timing
+        func le16(_ v: Int) -> [UInt8] { [UInt8(v & 0xFF), UInt8(v >> 8 & 0xFF)] }
+        let clock = t.pixelClock10kHz - 1
+        return [UInt8(clock & 0xFF), UInt8(clock >> 8 & 0xFF), UInt8(clock >> 16 & 0xFF), aspectCode]
+            + le16(t.hActive - 1) + le16(t.hBlank - 1) + le16((t.hFrontPorch - 1) | 0x8000) + le16(t.hSync - 1)
+            + le16(t.vActive - 1) + le16(t.vBlank - 1) + le16(t.vFrontPorch - 1) + le16(t.vSync - 1)
+    }
+
+    /// DisplayID aspect ratio code; 8 means "not one of the listed ratios".
+    var aspectCode: UInt8 {
+        let ratios: [(Int, Int, UInt8)] = [(1, 1, 0), (5, 4, 1), (4, 3, 2), (15, 9, 3), (16, 9, 4), (16, 10, 5), (64, 27, 6), (256, 135, 7)]
+        return ratios.first { width * $0.1 == height * $0.0 }?.2 ?? 8
     }
 }
